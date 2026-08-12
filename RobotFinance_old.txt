@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+contract RobotFinance {
+
+    address public robotWallet;
+    uint256 public patrimonioRobot;
+    uint256 public ingresosTotales;
+    uint256 public gastosTotales;
+
+
+    // ============================
+    // CONTADORES
+    // ============================
+
+    uint256 private siguienteMovimiento = 1;
+    uint256 private siguienteServicio = 1;
+
+
+    // ============================
+    // ENUMS
+    // ============================
+
+    enum TipoMovimiento{
+        Ingreso,
+        Gasto
+    }
+    enum EstadoServicio {
+        Pendiente,
+        EnProceso,
+        Finalizado,
+        Cancelado
+    }
+
+    enum EstadoMovimiento{
+        Pendiente,
+        Confirmado,
+        //Finalizado,
+        Cancelado
+    }
+
+    enum CategoriaMovimiento{
+        Servicio,
+        Retrato,
+        Materiales,
+        Mantenimiento,
+        NFT,
+        Donacion,
+        Otro
+    }
+
+    // ============================
+    // STRUCTS
+    // ============================
+
+    struct Movimiento{
+        uint256 idMovimiento;  //identificador único del movimiento
+        uint256 idServicio;  //identificador del servicio asociado al movimiento
+        TipoMovimiento tipo;  //tipo de movimiento (ingreso o gasto)
+        EstadoMovimiento estado; //estado del movimiento (pendiente, confirmado, finalizado o cancelado)
+        uint256 monto; //monto del movimiento
+        CategoriaMovimiento categoria; //categoría del movimiento (por ejemplo, "servicios", "materiales", "mantenimiento", etc.)
+        string descripcion; //descripción del movimiento (por ejemplo, "Retrato Artístico", "Marcadores", etc.)
+        address contraparte; //dirección de la contraparte que realiza el movimiento (por ejemplo, el cliente o el proveedor)
+        uint256 timestamp; //marca de tiempo del movimiento (por ejemplo, la fecha y hora en que se realizó el movimiento)
+        uint256 nftId; //identificador del NFT asociado al movimiento (si aplica)
+    }
+
+    struct Servicio{
+        uint256 idServicio; //identificador único del servicio
+        EstadoServicio estado; //estado del servicio (pendiente, confirmado, finalizado o cancelado)
+        bool pagado; //indica si el servicio está pagado
+        address cliente; //dirección del cliente que solicita el servicio
+        string nombreServicio; //nombre del servicio (por ejemplo, "Retrato Artístico", "Mantenimiento de Robot", etc.)
+        string descripcion; //descripción del servicio (por ejemplo, "Retrato Artístico de un Robot", "Mantenimiento de Robot Financiero", etc.)
+        uint256 fechaCreacion; //fecha de creación del servicio (por ejemplo, la fecha y hora en que se creó el servicio)
+    }
+
+    struct Material{
+        string nombre;
+        uint256 cantidad;
+        uint256 stockMinimo;
+        uint256 costoUnitario;
+        address proveedor;
+    }
+
+    // ============================
+    // HISTORIAL FINANCIERO
+    // ============================
+
+    mapping(uint256 => Movimiento) public movimientos;
+    mapping(uint256 => uint256[]) public movimientosPorServicio;
+    mapping(uint256 => Servicio) public servicios;
+    mapping(address => uint256[]) public serviciosPorCliente;
+    mapping(bytes32 => Material) public inventario;
+
+    // ============================
+    // EVENTS
+    // ============================
+
+    event IngresoRegistrado(
+        uint256 indexed idMovimiento,
+        uint256 indexed idServicio,
+        uint256 monto,
+        address cliente
+    );
+    
+    event GastoRegistrado(
+        uint256 idMovimiento,
+        uint256 idServicio,
+        uint256 monto,
+        address proveedor
+    );
+
+    event EstadoServicioActualizado(
+        uint256 idServicio,
+        address cliente,
+        EstadoServicio nuevoEstado
+    );
+
+    event NFTEmitido(
+        uint256 idServicio,
+        uint256 nftId,
+        address propietario
+    );
+
+    event CompraAutorizada(
+        uint256 idServicio,
+        string material,
+        uint256 cantidad
+    );
+
+    event PatrimonioActualizado(
+        uint256 nuevoPatrimonio
+    );
+
+    // ============================
+    // MODIFIERS
+    // ============================
+
+    modifier soloRobot() {
+        require(
+            msg.sender == robotWallet,
+            "Solo la wallet del robot puede ejecutar esta funcion."
+        );
+        _;
+    }
+
+    // ============================
+    // CONSTRUCTOR
+    // ============================
+
+    constructor() {
+        robotWallet = msg.sender;
+    }
+
+    // ============================
+    // FUNCIONES
+    // ============================
+
+    function crearServicio(
+        address cliente,
+        string memory nombreServicio,
+        string memory descripcion
+    )
+        public
+        soloRobot
+        returns(uint256)
+    {
+        require(
+            cliente != address(0),
+            "Cliente invalido."
+        );
+        require(
+            bytes(nombreServicio).length > 0,
+            "Nombre del servicio vacio."
+        );
+        uint256 idCreado = siguienteServicio;
+        servicios[idCreado] = Servicio({
+            idServicio: idCreado,
+            estado: EstadoServicio.Pendiente,
+            pagado: false,
+            cliente: cliente,
+            nombreServicio: nombreServicio,
+            descripcion: descripcion,
+            fechaCreacion: block.timestamp
+        });
+        serviciosPorCliente[cliente].push(idCreado);
+        emit EstadoServicioActualizado(
+            idCreado,
+            cliente,
+            EstadoServicio.Pendiente
+        );
+        siguienteServicio++;
+        return idCreado;
+        //return siguienteServicio - 1;
+
+    }
+
+    function registrarIngresoServicio(
+        uint256 idServicio,
+        uint256 monto,
+        string memory descripcion
+    )
+        public
+        soloRobot
+    {
+        // Verificar que el servicio exista
+        require(
+            idServicio > 0 && idServicio < siguienteServicio,
+            "El servicio no existe."
+        );
+        require(
+            monto > 0,
+            "Monto invalido."
+        );
+        // Guardar el ID del movimiento
+        uint256 idMovimiento = siguienteMovimiento;
+
+        // Obtener el cliente asociado al servicio
+        address cliente = servicios[idServicio].cliente;
+
+        // Actualizar el patrimonio del robot
+        patrimonioRobot += monto;
+
+        // Actualizar ingresos acumulados
+        ingresosTotales += monto;
+
+        // Registrar el servicio como pagado
+        servicios[idServicio].pagado = true;
+
+        // Registrar el movimiento
+        movimientos[idMovimiento] = Movimiento({
+            idMovimiento: idMovimiento,
+            idServicio: idServicio,
+            tipo: TipoMovimiento.Ingreso,
+            categoria: CategoriaMovimiento.Servicio,
+            estado: EstadoMovimiento.Confirmado,
+            monto: monto,
+            descripcion: descripcion,
+            contraparte: cliente,
+            timestamp: block.timestamp,
+            nftId: 0
+        });
+
+        // Asociar el movimiento al servicio
+        movimientosPorServicio[idServicio].push(idMovimiento);
+
+        // Emitir evento del ingreso
+        emit IngresoRegistrado(
+            idMovimiento,
+            idServicio,
+            monto,
+            cliente
+        );
+
+        // Emitir actualización del patrimonio
+        emit PatrimonioActualizado(
+
+            patrimonioRobot
+
+        );
+
+        // Preparar el siguiente movimiento
+        siguienteMovimiento++;
+
+    }
+
+    function actualizarEstadoServicio(
+        uint256 idServicio,
+        EstadoServicio nuevoEstado
+    )
+        public
+        soloRobot
+    {
+
+        // Verificar que el servicio exista
+        require(
+            idServicio > 0 && idServicio < siguienteServicio,
+            "El servicio no existe."
+        );
+
+        // Actualizar el estado
+        servicios[idServicio].estado = nuevoEstado;
+
+        // Obtener el cliente
+        Servicio storage servicio = servicios[idServicio];
+        address cliente = servicio.cliente;
+
+        // Notificar el cambio
+        emit EstadoServicioActualizado(
+            idServicio,
+            cliente,
+            nuevoEstado
+        );
+
+    }
+
+    function registrarGastoServicio(
+
+        uint256 idServicio,
+        uint256 monto,
+        CategoriaMovimiento categoria,
+        string memory descripcion,
+        address proveedor
+
+    )
+        public
+        soloRobot
+    {
+
+        // ============================
+        // VALIDACIONES
+        // ============================
+
+        require(
+            idServicio > 0 && idServicio < siguienteServicio,
+            "El servicio no existe."
+        );
+
+        require(
+            monto > 0,
+            "Monto invalido."
+        );
+
+        require(
+            patrimonioRobot >= monto,
+            "Fondos insuficientes."
+        );
+
+        require(
+            proveedor != address(0),
+            "Proveedor invalido."
+        );
+
+        // ============================
+        // ACTUALIZAR CONTABILIDAD
+        // ============================
+
+        patrimonioRobot -= monto;
+        gastosTotales += monto;
+
+        // ============================
+        // REGISTRAR MOVIMIENTO
+        // ============================
+
+        uint256 idMovimiento = siguienteMovimiento;
+
+        movimientos[idMovimiento] = Movimiento({
+            idMovimiento: idMovimiento,
+            idServicio: idServicio,
+            tipo: TipoMovimiento.Gasto,
+            estado: EstadoMovimiento.Confirmado,
+            categoria: categoria,
+            monto: monto,
+            descripcion: descripcion,
+            contraparte: proveedor,
+            timestamp: block.timestamp,
+            nftId: 0
+        });
+
+        movimientosPorServicio[idServicio].push(idMovimiento);
+
+        emit GastoRegistrado(
+            idMovimiento,
+            idServicio,
+            monto,
+            proveedor
+        );
+
+        emit PatrimonioActualizado(
+            patrimonioRobot
+        );
+
+        siguienteMovimiento++;
+
+    }
+
+    function agregarMaterial(
+
+        string memory nombre,
+        uint256 cantidad,
+        uint256 stockMinimo,
+        uint256 costoUnitario,
+        address proveedor
+
+    )
+        public
+        soloRobot
+    {
+
+        // ============================
+        // VALIDACIONES
+        // ============================
+
+        require(
+            bytes(nombre).length > 0,
+            "Nombre invalido."
+        );
+
+        require(
+            costoUnitario > 0,
+            "Costo invalido."
+        );
+
+        require(
+            proveedor != address(0),
+            "Proveedor invalido."
+        );
+
+        // ============================
+        // GENERAR CLAVE
+        // ============================
+
+        bytes32 clave = keccak256(abi.encodePacked(nombre));
+
+        // ============================
+        // REGISTRAR MATERIAL
+        // ============================
+
+        inventario[clave] = Material({
+            nombre: nombre,
+            cantidad: cantidad,
+            stockMinimo: stockMinimo,
+            costoUnitario: costoUnitario,
+            proveedor: proveedor
+        });
+
+    }
+
+    function actualizarCantidadMaterial(
+
+        string memory nombre,
+        uint256 cantidadUsada
+
+    )
+        public
+        soloRobot
+    {
+
+        // ============================
+        // GENERAR CLAVE
+        // ============================
+
+        bytes32 clave = keccak256(abi.encodePacked(nombre));
+
+        // ============================
+        // VALIDACIONES
+        // ============================
+
+        require(
+            inventario[clave].cantidad > 0,
+            "Material inexistente."
+        );
+
+        require(
+            cantidadUsada > 0,
+            "Cantidad invalida."
+        );
+
+        require(
+            inventario[clave].cantidad >= cantidadUsada,
+            "Stock insuficiente."
+        );
+
+        // ============================
+        // ACTUALIZAR INVENTARIO
+        // ============================
+
+        inventario[clave].cantidad -= cantidadUsada;
+
+    }
+
+    function evaluarCompraMaterial(
+
+        string memory nombre
+
+    )
+        public
+        view
+        returns(
+            bool necesitaCompra,
+            uint256 cantidadComprar,
+            uint256 costoTotal
+        )
+    {
+
+        bytes32 clave = keccak256(abi.encodePacked(nombre));
+        Material memory material = inventario[clave];
+
+        require(
+            bytes(material.nombre).length > 0,
+            "Material inexistente."
+        );
+
+        if(material.cantidad >= material.stockMinimo){
+
+            return (false,0,0);
+
+        }
+
+        cantidadComprar = material.stockMinimo - material.cantidad;
+        costoTotal = cantidadComprar * material.costoUnitario;
+
+        return(
+            true,
+            cantidadComprar,
+            costoTotal
+        );
+
+    }
+
+}
